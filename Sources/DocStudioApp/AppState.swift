@@ -35,8 +35,6 @@ struct ViewState<Value>: DynamicProperty {
 public enum WorkspaceMode: Equatable {
     case welcome
     case pdf
-    case hwpx
-    case hwp
 }
 
 struct PDFUndoSnapshot {
@@ -49,8 +47,16 @@ struct PDFUndoSnapshot {
 final class AppState: ObservableObject {
     @Published var mode: WorkspaceMode = .welcome
     @Published var currentFileURL: URL? = nil
-    @Published var documentTitle: String = "DocStudio"
+    @Published var documentTitle: String = "PdfStudio"
     @Published var isDirty: Bool = false
+
+    // MARK: - Appearance (Achromatic Light / Dark / System)
+    @Published var appearance: MonoAppearance = .system {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: "PdfStudio.MonoAppearance")
+            applyAppearance()
+        }
+    }
 
     // MARK: - PDF State
     @Published var pdfPages: [PDFPageItem] = []
@@ -60,12 +66,12 @@ final class AppState: ObservableObject {
     @Published var zoom: CGFloat = 1.0
     @Published var thumbnailVersion: Int = 0
 
-    // Tool styling defaults
+    // Tool styling defaults (neutral monochrome defaults)
     @Published var strokeColor: CodableColor = .black
-    @Published var shapeFillColor: CodableColor = CodableColor(red: 0.93, green: 0.96, blue: 1.0, alpha: 0.35)
+    @Published var shapeFillColor: CodableColor = .lightGray
     @Published var useShapeFill: Bool = false
     @Published var whiteoutColor: CodableColor = .white
-    @Published var highlightColor: CodableColor = .highlightYellow
+    @Published var highlightColor: CodableColor = .highlightGray
     @Published var fontName: String = "AppleSDGothicNeo-Regular"
     @Published var fontSize: CGFloat = 14
     @Published var isBold: Bool = false
@@ -74,10 +80,14 @@ final class AppState: ObservableObject {
     @Published var lineWidth: CGFloat = 2.0
     @Published var opacity: CGFloat = 1.0
 
-    // Pending stamp placement
+    // Signatures
     @Published var savedSignatures: [SavedSignature] = []
-    @Published var pendingStampData: Data? = nil
-    @Published var pendingStampIsSignature: Bool = false
+
+    // Search in PDF
+    @Published var showSearchBar: Bool = false
+    @Published var searchQuery: String = ""
+    @Published var searchMatchedPages: [Int] = []
+    @Published var searchMatchCursor: Int = 0
 
     // Undo / Redo for PDF
     private var undoStack: [PDFUndoSnapshot] = []
@@ -85,15 +95,9 @@ final class AppState: ObservableObject {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
-    // MARK: - HWPX / HWP State
-    @Published var hwpxDoc: HWPXDocument? = nil
-    @Published var hwpxRevision: Int = 0
-    @Published var hwpDoc: HWPDocument? = nil
-
     // MARK: - UI Sheets & Notifications
     @Published var showSignaturePad: Bool = false
     @Published var showSplitSheet: Bool = false
-    @Published var showFindReplace: Bool = false
     @Published var errorMessage: String? = nil
     @Published var statusToast: String? = nil
 
@@ -101,6 +105,20 @@ final class AppState: ObservableObject {
 
     init() {
         self.savedSignatures = SignatureStore.load()
+        if let raw = UserDefaults.standard.string(forKey: "PdfStudio.MonoAppearance")
+            ?? UserDefaults.standard.string(forKey: "DocStudio.MonoAppearance"),
+           let saved = MonoAppearance(rawValue: raw) {
+            self.appearance = saved
+        }
+    }
+
+    func applyAppearance() {
+        NSApp?.appearance = appearance.nsAppearance
+    }
+
+    func cycleAppearance() {
+        appearance = appearance.next
+        showToast("테마 외관: \(appearance.title) (무채색)")
     }
 
     func showToast(_ message: String) {
@@ -118,71 +136,66 @@ final class AppState: ObservableObject {
 
     func openFileDialog() {
         let panel = NSOpenPanel()
-        panel.title = "문서 열기 (PDF, HWPX, HWP)"
+        panel.title = "PDF 파일 열기"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        var types: [UTType] = [.pdf]
-        if let hwpx = UTType(filenameExtension: "hwpx") { types.append(hwpx) }
-        if let hwp = UTType(filenameExtension: "hwp") { types.append(hwp) }
-        panel.allowedContentTypes = types
+        panel.allowedContentTypes = [.pdf]
 
         if panel.runModal() == .OK, let url = panel.url {
             openURL(url)
         }
     }
 
+    func openURLs(_ urls: [URL]) {
+        let pdfURLs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+        guard !pdfURLs.isEmpty else {
+            if let first = urls.first {
+                openURL(first)
+            }
+            return
+        }
+        if pdfURLs.count == 1 {
+            openURL(pdfURLs[0])
+            return
+        }
+        do {
+            var combined: [PDFPageItem] = []
+            for url in pdfURLs {
+                combined.append(contentsOf: try PDFEngine.loadPages(from: url))
+            }
+            guard !combined.isEmpty else { return }
+            loadPagesIntoWorkspace(
+                combined,
+                fileURL: nil,
+                title: "병합된 문서.pdf",
+                isDirty: true,
+                initialTool: .select
+            )
+            showToast("\(pdfURLs.count)개 PDF 병합 완료 (총 \(combined.count)페이지)")
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
     func openURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         do {
-            switch ext {
-            case "pdf":
-                let pages = try PDFEngine.loadPages(from: url)
-                guard !pages.isEmpty else {
-                    throw DocStudioError.invalidFormat("페이지가 없는 PDF 파일입니다.")
-                }
-                self.pdfPages = pages
-                self.currentPageIndex = 0
-                self.selectedElementID = nil
-                self.activeTool = .select
-                self.zoom = 1.0
-                self.undoStack.removeAll()
-                self.redoStack.removeAll()
-                self.hwpxDoc = nil
-                self.hwpDoc = nil
-                self.currentFileURL = url
-                self.documentTitle = url.lastPathComponent
-                self.isDirty = false
-                self.thumbnailVersion += 1
-                self.mode = .pdf
-                showToast("PDF 불러오기 완료 (\(pages.count)페이지)")
-
-            case "hwpx":
-                let doc = try HWPXDocument(url: url)
-                self.hwpxDoc = doc
-                self.hwpxRevision += 1
-                self.hwpDoc = nil
-                self.pdfPages = []
-                self.currentFileURL = url
-                self.documentTitle = url.lastPathComponent
-                self.isDirty = false
-                self.mode = .hwpx
-                showToast("HWPX 불러오기 완료 (문단 \(doc.paragraphCount), 표 \(doc.tableCount))")
-
-            case "hwp":
-                let doc = try HWPBinaryParser.parse(url: url)
-                self.hwpDoc = doc
-                self.hwpxDoc = nil
-                self.pdfPages = []
-                self.currentFileURL = url
-                self.documentTitle = url.lastPathComponent
-                self.isDirty = false
-                self.mode = .hwp
-                showToast("HWP 파일 열기 완료 (버전 \(doc.versionString))")
-
-            default:
-                throw DocStudioError.invalidFormat(".\(ext) 형식은 지원하지 않습니다. PDF, HWPX, HWP 파일을 열어주세요.")
+            guard ext == "pdf" else {
+                throw DocStudioError.invalidFormat(".\(ext) 형식은 지원하지 않습니다. PDF 파일(.pdf)을 열어주세요.")
             }
+            let pages = try PDFEngine.loadPages(from: url)
+            guard !pages.isEmpty else {
+                throw DocStudioError.invalidFormat("페이지가 없는 PDF 파일입니다.")
+            }
+            loadPagesIntoWorkspace(
+                pages,
+                fileURL: url,
+                title: url.lastPathComponent,
+                isDirty: false,
+                initialTool: .select
+            )
+            showToast("PDF 불러오기 완료 (\(pages.count)페이지)")
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -190,49 +203,13 @@ final class AppState: ObservableObject {
 
     func createNewPDF() {
         let blank = PDFPageItem(page: PDFEngine.createBlankPage())
-        self.pdfPages = [blank]
-        self.currentPageIndex = 0
-        self.selectedElementID = nil
-        self.activeTool = .text
-        self.zoom = 1.0
-        self.undoStack.removeAll()
-        self.redoStack.removeAll()
-        self.hwpxDoc = nil
-        self.hwpDoc = nil
-        self.currentFileURL = nil
-        self.documentTitle = "새 문서.pdf"
-        self.isDirty = true
-        self.thumbnailVersion += 1
-        self.mode = .pdf
-    }
-
-    func createNewHWPX() {
-        do {
-            let doc = try HWPXDocument(
-                title: "새 한글 문서.hwpx",
-                initialParagraphs: [
-                    "문서 제목을 입력하세요",
-                    "여기에 본문 내용을 자유롭게 작성할 수 있습니다. 상단 도구 모음에서 문단이나 표를 추가하고, 저장하거나 PDF로 내보낼 수 있습니다."
-                ],
-                initialTables: [
-                    [
-                        ["항목", "내용", "비고"],
-                        ["예시 1", "표 셀을 클릭해 바로 수정하세요", ""],
-                        ["예시 2", "행 추가/삭제도 지원합니다", ""]
-                    ]
-                ]
-            )
-            self.hwpxDoc = doc
-            self.hwpxRevision += 1
-            self.hwpDoc = nil
-            self.pdfPages = []
-            self.currentFileURL = nil
-            self.documentTitle = doc.title
-            self.isDirty = true
-            self.mode = .hwpx
-        } catch {
-            self.errorMessage = error.localizedDescription
-        }
+        loadPagesIntoWorkspace(
+            [blank],
+            fileURL: nil,
+            title: "새 문서.pdf",
+            isDirty: true,
+            initialTool: .text
+        )
     }
 
     func mergeMultiplePDFsFromWelcome() {
@@ -244,163 +221,173 @@ final class AppState: ObservableObject {
         panel.allowedContentTypes = [.pdf]
 
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        openURLs(panel.urls)
+    }
+
+    func createPDFFromImages() {
+        let panel = NSOpenPanel()
+        panel.title = "PDF로 만들 이미지 선택 (여러 개 선택 가능)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp, .heic]
+
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         do {
-            var combined: [PDFPageItem] = []
+            var createdPages: [PDFPageItem] = []
             for url in panel.urls {
-                let pages = try PDFEngine.loadPages(from: url)
-                combined.append(contentsOf: pages)
+                let data = try Data(contentsOf: url)
+                let page = try PDFEngine.createPage(fromImageData: data)
+                createdPages.append(PDFPageItem(page: page))
             }
-            guard !combined.isEmpty else { return }
-            self.pdfPages = combined
-            self.currentPageIndex = 0
-            self.selectedElementID = nil
-            self.activeTool = .select
-            self.zoom = 1.0
-            self.undoStack.removeAll()
-            self.redoStack.removeAll()
-            self.currentFileURL = nil
-            self.documentTitle = "병합된 문서.pdf"
-            self.isDirty = true
-            self.thumbnailVersion += 1
-            self.mode = .pdf
-            showToast("\(panel.urls.count)개 PDF 병합 완료 (총 \(combined.count)페이지)")
+            guard !createdPages.isEmpty else { return }
+            let defaultTitle = panel.urls.count == 1
+                ? "\((panel.urls[0].lastPathComponent as NSString).deletingPathExtension).pdf"
+                : "이미지_문서.pdf"
+            loadPagesIntoWorkspace(
+                createdPages,
+                fileURL: nil,
+                title: defaultTitle,
+                isDirty: true,
+                initialTool: .select
+            )
+            showToast("\(createdPages.count)개 이미지로 PDF 생성 완료")
         } catch {
             self.errorMessage = error.localizedDescription
         }
     }
 
+    func appendImagesAsPages() {
+        let panel = NSOpenPanel()
+        panel.title = "페이지로 추가할 이미지 선택"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp, .heic]
+
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        do {
+            var newPages: [PDFPageItem] = []
+            for url in panel.urls {
+                let data = try Data(contentsOf: url)
+                let page = try PDFEngine.createPage(fromImageData: data)
+                newPages.append(PDFPageItem(page: page))
+            }
+            guard !newPages.isEmpty else { return }
+            pushPDFUndo()
+            let insertAt = min(currentPageIndex + 1, pdfPages.count)
+            pdfPages.insert(contentsOf: newPages, at: insertAt)
+            currentPageIndex = insertAt
+            selectedElementID = nil
+            thumbnailVersion += 1
+            showToast("\(newPages.count)개 이미지 페이지 추가됨")
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadPagesIntoWorkspace(
+        _ pages: [PDFPageItem],
+        fileURL: URL?,
+        title: String,
+        isDirty: Bool,
+        initialTool: PDFTool
+    ) {
+        self.pdfPages = pages
+        self.currentPageIndex = 0
+        self.selectedElementID = nil
+        self.activeTool = initialTool
+        self.zoom = 1.0
+        self.undoStack.removeAll()
+        self.redoStack.removeAll()
+        self.showSearchBar = false
+        self.searchQuery = ""
+        self.searchMatchedPages = []
+        self.searchMatchCursor = 0
+        self.currentFileURL = fileURL
+        self.documentTitle = title
+        self.isDirty = isDirty
+        self.thumbnailVersion += 1
+        self.mode = .pdf
+    }
+
     // MARK: - Save & Export
 
     func saveDocument() {
-        switch mode {
-        case .pdf:
-            if let url = currentFileURL, url.pathExtension.lowercased() == "pdf" {
-                do {
-                    try PDFEngine.exportPDF(pages: pdfPages, to: url)
-                    isDirty = false
-                    showToast("PDF 저장 완료: \(url.lastPathComponent)")
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            } else {
-                saveDocumentAs()
+        guard mode == .pdf else { return }
+        if let url = currentFileURL, url.pathExtension.lowercased() == "pdf" {
+            do {
+                try PDFEngine.exportPDF(pages: pdfPages, to: url)
+                isDirty = false
+                showToast("PDF 저장 완료: \(url.lastPathComponent)")
+            } catch {
+                errorMessage = error.localizedDescription
             }
-
-        case .hwpx:
-            guard let doc = hwpxDoc else { return }
-            if let url = currentFileURL, url.pathExtension.lowercased() == "hwpx" {
-                do {
-                    try doc.save(to: url)
-                    isDirty = false
-                    showToast("HWPX 저장 완료: \(url.lastPathComponent)")
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            } else {
-                saveDocumentAs()
-            }
-
-        case .hwp:
-            exportCurrentHWPToPDF()
-
-        case .welcome:
-            break
+        } else {
+            saveDocumentAs()
         }
     }
 
     func saveDocumentAs() {
-        switch mode {
-        case .pdf:
-            let panel = NSSavePanel()
-            panel.title = "PDF 다른 이름으로 저장"
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = documentTitle.hasSuffix(".pdf") ? documentTitle : "\(documentTitle).pdf"
-            if panel.runModal() == .OK, let url = panel.url {
-                do {
-                    try PDFEngine.exportPDF(pages: pdfPages, to: url)
-                    currentFileURL = url
-                    documentTitle = url.lastPathComponent
-                    isDirty = false
-                    showToast("PDF 저장 완료: \(url.lastPathComponent)")
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
-
-        case .hwpx:
-            guard let doc = hwpxDoc else { return }
-            let panel = NSSavePanel()
-            panel.title = "HWPX 다른 이름으로 저장"
-            if let hwpxType = UTType(filenameExtension: "hwpx") {
-                panel.allowedContentTypes = [hwpxType]
-            }
-            panel.nameFieldStringValue = documentTitle.hasSuffix(".hwpx") ? documentTitle : "\(documentTitle).hwpx"
-            if panel.runModal() == .OK, let url = panel.url {
-                do {
-                    try doc.save(to: url)
-                    currentFileURL = url
-                    documentTitle = url.lastPathComponent
-                    isDirty = false
-                    showToast("HWPX 저장 완료: \(url.lastPathComponent)")
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
-
-        default:
-            break
-        }
-    }
-
-    func exportCurrentHWPXToPDF() {
-        guard let doc = hwpxDoc else { return }
+        guard mode == .pdf else { return }
         let panel = NSSavePanel()
-        panel.title = "HWPX를 PDF로 내보내기"
+        panel.title = "PDF 다른 이름으로 저장"
         panel.allowedContentTypes = [.pdf]
-        let base = (documentTitle as NSString).deletingPathExtension
-        panel.nameFieldStringValue = "\(base).pdf"
+        panel.nameFieldStringValue = documentTitle.hasSuffix(".pdf") ? documentTitle : "\(documentTitle).pdf"
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                try DocumentExporter.exportHWPX(doc, to: url)
-                showToast("PDF 내보내기 완료: \(url.lastPathComponent)")
+                try PDFEngine.exportPDF(pages: pdfPages, to: url)
+                currentFileURL = url
+                documentTitle = url.lastPathComponent
+                isDirty = false
+                showToast("PDF 저장 완료: \(url.lastPathComponent)")
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
     }
 
-    func exportCurrentHWPToPDF() {
-        guard let doc = hwpDoc else { return }
+    func exportCurrentPageAsPNG() {
+        guard let page = currentPage else { return }
         let panel = NSSavePanel()
-        panel.title = "HWP를 PDF로 내보내기"
-        panel.allowedContentTypes = [.pdf]
+        panel.title = "현재 페이지를 PNG 이미지로 내보내기"
+        panel.allowedContentTypes = [.png]
         let base = (documentTitle as NSString).deletingPathExtension
-        panel.nameFieldStringValue = "\(base).pdf"
+        panel.nameFieldStringValue = "\(base)_p\(currentPageIndex + 1).png"
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                try DocumentExporter.exportHWP(doc, to: url)
-                showToast("PDF 내보내기 완료: \(url.lastPathComponent)")
+                try PDFEngine.exportPageAsPNG(item: page, scale: 2.0, to: url)
+                showToast("PNG 내보내기 완료: \(url.lastPathComponent)")
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
     }
 
-    func convertCurrentHWPToHWPX() {
-        guard let doc = hwpDoc else { return }
-        do {
-            let converted = try doc.toHWPXDocument()
-            self.hwpxDoc = converted
-            self.hwpxRevision += 1
-            self.hwpDoc = nil
-            self.currentFileURL = nil
-            self.documentTitle = converted.title
-            self.isDirty = true
-            self.mode = .hwpx
-            showToast("HWPX로 변환 완료! 이제 자유롭게 편집 후 저장할 수 있습니다.")
-        } catch {
-            errorMessage = error.localizedDescription
+    // MARK: - PDF Search
+
+    func performSearch() {
+        let matches = PDFEngine.searchPages(pdfPages, query: searchQuery)
+        searchMatchedPages = matches
+        searchMatchCursor = 0
+        if let first = matches.first {
+            currentPageIndex = first
+            selectedElementID = nil
         }
+    }
+
+    func jumpToNextSearchMatch() {
+        guard !searchMatchedPages.isEmpty else { return }
+        searchMatchCursor = (searchMatchCursor + 1) % searchMatchedPages.count
+        currentPageIndex = searchMatchedPages[searchMatchCursor]
+        selectedElementID = nil
+    }
+
+    func jumpToPreviousSearchMatch() {
+        guard !searchMatchedPages.isEmpty else { return }
+        searchMatchCursor = (searchMatchCursor - 1 + searchMatchedPages.count) % searchMatchedPages.count
+        currentPageIndex = searchMatchedPages[searchMatchCursor]
+        selectedElementID = nil
     }
 
     // MARK: - PDF Page Operations
@@ -488,10 +475,8 @@ final class AppState: ObservableObject {
     func rotatePage(at index: Int, degrees: Int) {
         guard index >= 0, index < pdfPages.count else { return }
         pushPDFUndo()
-        let oldSize = pdfPages[index].displaySize
         let newRot = (pdfPages[index].page.rotation + degrees + 360) % 360
         pdfPages[index].page.rotation = newRot
-        let _ = oldSize
         thumbnailVersion += 1
     }
 
@@ -619,7 +604,7 @@ final class AppState: ObservableObject {
         panel.title = "삽입할 이미지 또는 도장 선택"
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp]
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp, .heic]
         guard panel.runModal() == .OK, let url = panel.url,
               let data = try? Data(contentsOf: url) else { return }
         placeImageOnCurrentPage(data: data, isSignature: false)
@@ -659,14 +644,5 @@ final class AppState: ObservableObject {
     func deleteSavedSignature(_ id: UUID) {
         savedSignatures.removeAll { $0.id == id }
         SignatureStore.save(savedSignatures)
-    }
-
-    // MARK: - HWPX Helpers
-
-    func mutateHWPX(_ block: (HWPXDocument) -> Void) {
-        guard let doc = hwpxDoc else { return }
-        block(doc)
-        hwpxRevision += 1
-        isDirty = true
     }
 }

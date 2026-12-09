@@ -411,6 +411,58 @@ final class PDFCanvasNSView: NSView, NSTextViewDelegate {
             needsDisplay = true
             return
         }
+
+        // Arrow-key nudging for selected overlay (1pt, or 10pt with Shift)
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10.0 : 1.0
+        var nudge: CGPoint? = nil
+        switch event.keyCode {
+        case 123: nudge = CGPoint(x: -step, y: 0) // Left
+        case 124: nudge = CGPoint(x: step, y: 0)  // Right
+        case 125: nudge = CGPoint(x: 0, y: step)  // Down (flipped coords)
+        case 126: nudge = CGPoint(x: 0, y: -step) // Up
+        default: break
+        }
+        if let delta = nudge {
+            let didNudge = MainActor.assumeIsolated { () -> Bool in
+                guard state.selectedElementID != nil else { return false }
+                state.updateSelectedOverlay({ el in
+                    el.translate(dx: delta.x, dy: delta.y)
+                }, recordUndo: true)
+                self.pageItem = state.currentPage
+                return true
+            }
+            if didNudge {
+                needsDisplay = true
+                return
+            }
+        }
+
+        // Single-key tool shortcuts (when no Cmd/Ctrl/Option modifiers are held)
+        let disallowedMods: NSEvent.ModifierFlags = [.command, .control, .option]
+        if event.modifierFlags.intersection(disallowedMods).isEmpty,
+           let key = event.charactersIgnoringModifiers?.lowercased() {
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                switch key {
+                case "v": state.activeTool = .select; return true
+                case "t": state.activeTool = .text; return true
+                case "w": state.activeTool = .whiteout; return true
+                case "o": state.activeTool = .overwriteText; return true
+                case "h": state.activeTool = .highlight; return true
+                case "p": state.activeTool = .pen; return true
+                case "r": state.activeTool = .rectangle; return true
+                case "e": state.activeTool = .ellipse; return true
+                case "l": state.activeTool = .line; return true
+                case "a": state.activeTool = .arrow; return true
+                case "s": state.showSignaturePad = true; return true
+                case "i": state.pickImageToInsert(); return true
+                default: return false
+                }
+            }
+            if handled {
+                return
+            }
+        }
+
         super.keyDown(with: event)
     }
 

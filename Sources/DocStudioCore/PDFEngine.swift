@@ -42,6 +42,97 @@ public enum PDFEngine {
         return PDFPage()
     }
 
+    /// Create a PDF page from image data, fitted neatly inside an A4 page (matching portrait/landscape orientation).
+    public static func createPage(fromImageData imageData: Data, margin: CGFloat = 24) throws -> PDFPage {
+        guard let image = NSImage(data: imageData) else {
+            throw DocStudioError.invalidFormat("이미지 파일을 읽을 수 없습니다.")
+        }
+        let imgSize = image.size
+        guard imgSize.width > 0 && imgSize.height > 0 else {
+            throw DocStudioError.invalidFormat("이미지 크기가 올바르지 않습니다.")
+        }
+
+        let isLandscape = imgSize.width > imgSize.height
+        let pageSize = isLandscape
+            ? CGSize(width: a4Size.height, height: a4Size.width)
+            : a4Size
+        let availableW = max(1, pageSize.width - margin * 2)
+        let availableH = max(1, pageSize.height - margin * 2)
+        let scale = min(availableW / imgSize.width, availableH / imgSize.height)
+        let drawW = imgSize.width * scale
+        let drawH = imgSize.height * scale
+        let drawRect = CGRect(
+            x: (pageSize.width - drawW) * 0.5,
+            y: (pageSize.height - drawH) * 0.5,
+            width: drawW,
+            height: drawH
+        )
+
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: pageSize)
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+            throw DocStudioError.saveFailed("이미지 PDF 페이지를 생성할 수 없습니다.")
+        }
+
+        ctx.beginPage(mediaBox: &box)
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(box)
+
+        let prevCtx = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(
+            in: drawRect,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0,
+            respectFlipped: false,
+            hints: [.interpolation: NSImageInterpolation.high.rawValue]
+        )
+        NSGraphicsContext.current = prevCtx
+
+        ctx.endPage()
+        ctx.closePDF()
+
+        guard let doc = PDFDocument(data: data as Data), let page = doc.page(at: 0) else {
+            throw DocStudioError.saveFailed("이미지 PDF 페이지를 불러올 수 없습니다.")
+        }
+        return page
+    }
+
+    /// Export a single PDF page (including overlays) as a high-resolution PNG file.
+    public static func exportPageAsPNG(item: PDFPageItem, scale: CGFloat = 2.0, to url: URL) throws {
+        let image = renderPageImage(item: item, scale: scale)
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let pngData = rep.representation(using: .png, properties: [:]) else {
+            throw DocStudioError.saveFailed("PNG 이미지를 생성할 수 없습니다.")
+        }
+        try pngData.write(to: url, options: .atomic)
+    }
+
+    /// Search for text across both underlying PDF page text and text overlays.
+    /// Returns 0-based page indices containing at least one case-insensitive match.
+    public static func searchPages(_ pages: [PDFPageItem], query: String) -> [Int] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var matches: [Int] = []
+        for (idx, item) in pages.enumerated() {
+            let pageText = item.page.string ?? ""
+            if pageText.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                matches.append(idx)
+                continue
+            }
+            let overlayMatch = item.overlays.contains { el in
+                el.kind == .text && el.text.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+            if overlayMatch {
+                matches.append(idx)
+            }
+        }
+        return matches
+    }
+
     /// Parse a human-friendly 1-based page range string such as `"1-3, 5, 7-9"` into sorted 0-based indices.
     public static func parsePageRange(_ rangeText: String, totalPages: Int) throws -> [Int] {
         let trimmed = rangeText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -317,9 +408,14 @@ public enum PDFEngine {
 
     public static func drawSelectionFrame(for rect: CGRect, in ctx: CGContext) {
         ctx.saveGState()
-        let accent = NSColor.controlAccentColor.cgColor
-        ctx.setStrokeColor(accent)
-        ctx.setLineWidth(1.5)
+        let monoStroke = NSColor(white: 0.14, alpha: 0.92).cgColor
+        // Subtle white outer halo for visibility over dark PDF content
+        ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.75).cgColor)
+        ctx.setLineWidth(2.5)
+        ctx.stroke(rect)
+
+        ctx.setStrokeColor(monoStroke)
+        ctx.setLineWidth(1.3)
         ctx.setLineDash(phase: 0, lengths: [4, 3])
         ctx.stroke(rect)
         ctx.setLineDash(phase: 0, lengths: [])
@@ -330,8 +426,8 @@ public enum PDFEngine {
             let hRect = CGRect(x: pt.x - handleSize / 2, y: pt.y - handleSize / 2, width: handleSize, height: handleSize)
             ctx.setFillColor(NSColor.white.cgColor)
             ctx.fill(hRect)
-            ctx.setStrokeColor(accent)
-            ctx.setLineWidth(1.5)
+            ctx.setStrokeColor(monoStroke)
+            ctx.setLineWidth(1.4)
             ctx.stroke(hRect)
         }
         ctx.restoreGState()
@@ -351,22 +447,34 @@ public enum PDFEngine {
     }
 }
 
-/// Persists reusable drawn signatures in `~/Library/Application Support/DocStudio/signatures.json`.
+/// Persists reusable drawn signatures in `~/Library/Application Support/PdfStudio/signatures.json`.
 public enum SignatureStore {
     private static var storeURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("DocStudio", isDirectory: true)
+        let dir = appSupport.appendingPathComponent("PdfStudio", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("signatures.json")
     }
 
+    private static var legacyStoreURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport
+            .appendingPathComponent("DocStudio", isDirectory: true)
+            .appendingPathComponent("signatures.json")
+    }
+
     public static func load() -> [SavedSignature] {
-        guard let data = try? Data(contentsOf: storeURL),
-              let items = try? JSONDecoder().decode([SavedSignature].self, from: data) else {
-            return []
+        if let data = try? Data(contentsOf: storeURL),
+           let items = try? JSONDecoder().decode([SavedSignature].self, from: data) {
+            return items
         }
-        return items
+        if let data = try? Data(contentsOf: legacyStoreURL),
+           let items = try? JSONDecoder().decode([SavedSignature].self, from: data) {
+            return items
+        }
+        return []
     }
 
     public static func save(_ signatures: [SavedSignature]) {

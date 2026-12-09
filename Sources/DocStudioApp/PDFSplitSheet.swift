@@ -13,14 +13,16 @@ struct PDFSplitSheet: View {
             HStack {
                 Label("PDF 페이지 분할 / 추출", systemImage: "scissors")
                     .font(.headline)
+                    .foregroundStyle(MonoTheme.inkPrimary)
                 Spacer()
                 Button("닫기") { dismiss() }
+                    .buttonStyle(MonoSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
 
             Text("총 \(state.pdfPages.count)페이지 중 새 PDF로 추출할 범위를 입력하세요.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(MonoTheme.inkSecondary)
 
             TextField("예: 1-3, 5, 7-9", text: $rangeText)
                 .textFieldStyle(.roundedBorder)
@@ -28,7 +30,7 @@ struct PDFSplitSheet: View {
                     rangeText = "\(state.currentPageIndex + 1)"
                 }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button("현재 페이지만") {
                     rangeText = "\(state.currentPageIndex + 1)"
                 }
@@ -49,13 +51,23 @@ struct PDFSplitSheet: View {
                     rangeText = evens.isEmpty ? "1" : evens.joined(separator: ", ")
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(MonoSecondaryButtonStyle())
 
             if let err = validationError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(err)
+                }
+                .font(.caption)
+                .foregroundStyle(MonoTheme.inkPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(MonoTheme.surfaceControl)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(MonoTheme.borderMedium, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
             HStack {
@@ -72,11 +84,12 @@ struct PDFSplitSheet: View {
                         validationError = error.localizedDescription
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(MonoPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 450)
+        .background(MonoTheme.surfaceWindow)
     }
 }

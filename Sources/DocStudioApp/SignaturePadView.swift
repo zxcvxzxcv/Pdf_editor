@@ -8,7 +8,7 @@ struct SignaturePadView: View {
 
     @ViewState private var strokes: [[CGPoint]] = []
     @ViewState private var currentStroke: [CGPoint] = []
-    @ViewState private var inkColor: NSColor = NSColor(srgbRed: 0.06, green: 0.08, blue: 0.16, alpha: 1.0)
+    @ViewState private var inkColor: NSColor = NSColor(white: 0.08, alpha: 1.0)
     @ViewState private var strokeWidth: CGFloat = 2.8
     @ViewState private var signatureName: String = "내 서명"
     @ViewState private var saveToLibrary: Bool = true
@@ -19,8 +19,10 @@ struct SignaturePadView: View {
             HStack {
                 Label("서명 만들기 및 삽입", systemImage: "signature")
                     .font(.headline)
+                    .foregroundStyle(MonoTheme.inkPrimary)
                 Spacer()
                 Button("닫기") { dismiss() }
+                    .buttonStyle(MonoSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -29,7 +31,7 @@ struct SignaturePadView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("저장된 서명 (클릭하여 바로 삽입)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MonoTheme.inkSecondary)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
@@ -45,19 +47,20 @@ struct SignaturePadView: View {
                                             .clipShape(RoundedRectangle(cornerRadius: 6))
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 6)
-                                                    .stroke(Color.gray.opacity(0.25), lineWidth: 1)
+                                                    .stroke(MonoTheme.borderSubtle, lineWidth: 1)
                                             )
                                     }
                                     HStack(spacing: 4) {
                                         Text(sig.name)
                                             .font(.caption2)
+                                            .foregroundStyle(MonoTheme.inkPrimary)
                                             .lineLimit(1)
                                         Button {
                                             state.deleteSavedSignature(sig.id)
                                         } label: {
                                             Image(systemName: "trash")
                                                 .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(MonoTheme.inkSecondary)
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -71,7 +74,7 @@ struct SignaturePadView: View {
                         }
                     }
                 }
-                Divider()
+                Rectangle().fill(MonoTheme.borderSubtle).frame(height: 1)
             }
 
             // Drawing pad
@@ -79,13 +82,13 @@ struct SignaturePadView: View {
                 HStack {
                     Text("아래 영역에 마우스 또는 트랙패드로 서명하세요")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MonoTheme.inkSecondary)
                     Spacer()
 
                     HStack(spacing: 6) {
-                        colorDot(NSColor(srgbRed: 0.06, green: 0.08, blue: 0.16, alpha: 1.0), label: "검정")
-                        colorDot(NSColor(srgbRed: 0.09, green: 0.25, blue: 0.68, alpha: 1.0), label: "파랑")
-                        colorDot(NSColor(srgbRed: 0.78, green: 0.14, blue: 0.14, alpha: 1.0), label: "빨강")
+                        colorDot(NSColor(white: 0.08, alpha: 1.0), label: "검정")
+                        colorDot(NSColor(white: 0.28, alpha: 1.0), label: "차콜")
+                        colorDot(NSColor(white: 0.48, alpha: 1.0), label: "회색")
                     }
 
                     Slider(value: $strokeWidth, in: 1.5...6.0)
@@ -96,6 +99,7 @@ struct SignaturePadView: View {
                         strokes.removeAll()
                         currentStroke.removeAll()
                     }
+                    .buttonStyle(MonoSecondaryButtonStyle())
                     .disabled(strokes.isEmpty && currentStroke.isEmpty)
                 }
 
@@ -104,7 +108,7 @@ struct SignaturePadView: View {
                         .fill(Color.white)
                         .overlay(
                             RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+                                .stroke(MonoTheme.borderMedium, lineWidth: 1)
                         )
 
                     // Subtle baseline guide
@@ -113,7 +117,7 @@ struct SignaturePadView: View {
                         path.move(to: CGPoint(x: 24, y: y))
                         path.addLine(to: CGPoint(x: padSize.width - 24, y: y))
                     }
-                    .stroke(Color.gray.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .stroke(Color.gray.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
 
                     Canvas { context, _ in
                         let color = Color(nsColor: inkColor)
@@ -151,6 +155,7 @@ struct SignaturePadView: View {
 
             HStack(spacing: 12) {
                 Toggle("서명 목록에 저장", isOn: $saveToLibrary)
+                    .font(.caption)
                 if saveToLibrary {
                     TextField("서명 이름", text: $signatureName)
                         .textFieldStyle(.roundedBorder)
@@ -166,13 +171,14 @@ struct SignaturePadView: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(MonoPrimaryButtonStyle())
                 .disabled(strokes.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 490)
+        .background(MonoTheme.surfaceWindow)
     }
 
     private func colorDot(_ color: NSColor, label: String) -> some View {
@@ -182,8 +188,8 @@ struct SignaturePadView: View {
             .frame(width: 16, height: 16)
             .overlay(
                 Circle()
-                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
-                    .padding(-2)
+                    .stroke(isSelected ? MonoTheme.borderStrong : MonoTheme.borderSubtle, lineWidth: isSelected ? 2 : 0.75)
+                    .padding(isSelected ? -2.5 : 0)
             )
             .onTapGesture { inkColor = color }
             .help(label)

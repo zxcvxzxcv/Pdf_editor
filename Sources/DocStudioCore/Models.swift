@@ -32,11 +32,15 @@ public struct CodableColor: Codable, Equatable, Hashable {
         nsColor.cgColor
     }
 
-    public static let black = CodableColor(red: 0.08, green: 0.08, blue: 0.1, alpha: 1.0)
+    public static let black = CodableColor(red: 0.09, green: 0.09, blue: 0.09, alpha: 1.0)
+    public static let charcoal = CodableColor(red: 0.24, green: 0.24, blue: 0.24, alpha: 1.0)
+    public static let midGray = CodableColor(red: 0.48, green: 0.48, blue: 0.48, alpha: 1.0)
+    public static let lightGray = CodableColor(red: 0.88, green: 0.88, blue: 0.88, alpha: 0.45)
     public static let white = CodableColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
     public static let red = CodableColor(red: 0.88, green: 0.18, blue: 0.18, alpha: 1.0)
     public static let blue = CodableColor(red: 0.12, green: 0.42, blue: 0.92, alpha: 1.0)
     public static let green = CodableColor(red: 0.13, green: 0.62, blue: 0.32, alpha: 1.0)
+    public static let highlightGray = CodableColor(red: 0.55, green: 0.55, blue: 0.55, alpha: 0.32)
     public static let highlightYellow = CodableColor(red: 1.0, green: 0.93, blue: 0.25, alpha: 0.42)
     public static let highlightGreen = CodableColor(red: 0.45, green: 0.95, blue: 0.55, alpha: 0.38)
     public static let highlightPink = CodableColor(red: 1.0, green: 0.52, blue: 0.72, alpha: 0.38)

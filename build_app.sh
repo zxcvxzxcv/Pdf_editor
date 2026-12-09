@@ -2,11 +2,12 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="DocStudio"
+APP_NAME="PdfStudio"
 APP_BUNDLE="$PROJECT_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+ICON_SRC="$PROJECT_DIR/Resources/AppIcon.icns"
 
 echo "🔨 Building ${APP_NAME} (release)..."
 swift build --disable-sandbox -c release --product "${APP_NAME}" --package-path "$PROJECT_DIR"
@@ -15,11 +16,15 @@ BIN_DIR="$(swift build --disable-sandbox -c release --show-bin-path --package-pa
 BIN_PATH="$BIN_DIR/${APP_NAME}"
 
 echo "📦 Creating ${APP_NAME}.app bundle..."
-rm -rf "$APP_BUNDLE"
+rm -rf "$APP_BUNDLE" "$PROJECT_DIR/DocStudio.app"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$BIN_PATH" "$MACOS_DIR/${APP_NAME}"
 chmod +x "$MACOS_DIR/${APP_NAME}"
+
+if [ -f "$ICON_SRC" ]; then
+    cp "$ICON_SRC" "$RESOURCES_DIR/AppIcon.icns"
+fi
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -29,15 +34,17 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundleDevelopmentRegion</key>
     <string>ko</string>
     <key>CFBundleDisplayName</key>
-    <string>DocStudio</string>
+    <string>PdfStudio</string>
     <key>CFBundleExecutable</key>
-    <string>DocStudio</string>
+    <string>PdfStudio</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.docstudio.macos</string>
+    <string>com.pdfstudio.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>DocStudio</string>
+    <string>PdfStudio</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -60,29 +67,10 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
                 <string>com.adobe.pdf</string>
             </array>
         </dict>
-        <dict>
-            <key>CFBundleTypeName</key>
-            <string>HWPX Document</string>
-            <key>CFBundleTypeRole</key>
-            <string>Editor</string>
-            <key>CFBundleTypeExtensions</key>
-            <array>
-                <string>hwpx</string>
-            </array>
-        </dict>
-        <dict>
-            <key>CFBundleTypeName</key>
-            <string>HWP Document</string>
-            <key>CFBundleTypeRole</key>
-            <string>Viewer</string>
-            <key>CFBundleTypeExtensions</key>
-            <array>
-                <string>hwp</string>
-            </array>
-        </dict>
     </array>
 </dict>
 </plist>
 EOF
 
+touch "$APP_BUNDLE"
 echo "✅ Built app bundle at: $APP_BUNDLE"

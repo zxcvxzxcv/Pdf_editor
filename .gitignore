@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 DocStudio.app/
+PdfStudio.app/
 .DS_Store
 *.xcuserstate
 *.swp
